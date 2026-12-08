@@ -1,5 +1,5 @@
 """
-Count Watt's Left downloads and print them as JSON. Run daily by
+Count Watt's Left downloads (and Neptune's) and print Watt's Left's as JSON. Run daily by
 .github/workflows/download-stats.yml, which publishes the output as
 downloads.json on the `stats` branch:
 
@@ -8,6 +8,12 @@ downloads.json on the `stats` branch:
   github  .exe downloads across every GitHub release
   store   successful Microsoft Store installs since launch (null without a Store sign-in)
   total   github + store
+
+Neptune (github.com/frishberg/Neptune, the author's other app) is counted here too, with the same sign-in,
+because that sign-in belongs to this repo's secrets. Its numbers, same shape, go to the file named by
+NEPTUNE_OUT and are published beside downloads.json as neptune.json. Neptune can never hold up Watt's Left: if
+its count can't be produced (GitHub or the Store errors out), a warning is printed, neptune.json is not
+written, and Neptune's site simply shows no number that day. A too-low count is never published.
 
 Store auth: individual developer accounts can't create the Entra application the
 Store analytics docs describe, so this signs in as a Partner Center user through
@@ -22,6 +28,7 @@ Env vars:
   STORE_SIGN_IN         "true" to sign in from scratch with a device code (shown in the log). Blocked since
                         October 2026 by the tenant's security defaults; sign in with .github/store_sign_in.py instead
   NEW_REFRESH_TOKEN     file to write the new refresh token to
+  NEPTUNE_OUT           file to write Neptune's count to; without it Neptune isn't counted
 """
 import json
 import os
@@ -32,9 +39,9 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-REPO = "frishberg/Watts-Left"
-STORE_ID = "9N39TLT3SXV6"
-SINCE = "09/01/2026"  # before the first Store release; the Store API takes M/D/YYYY
+WATTS_LEFT = {"repo": "frishberg/Watts-Left", "store_id": "9N39TLT3SXV6"}
+NEPTUNE = {"repo": "frishberg/Neptune", "store_id": "9MV92CXXPPPV"}
+SINCE = "09/01/2026"  # before the first Store release of either app; the Store API takes M/D/YYYY
 TENANT = "cf4276a7-667e-4efe-908e-0ea326086144"  # frishberg.onmicrosoft.com
 CLIENT = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"  # Microsoft's public Azure CLI client
 RESOURCE = "https://manage.devcenter.microsoft.com"
@@ -55,13 +62,13 @@ def post_form(url, form):
         return json.loads(e.read() or b"{}")
 
 
-def github_downloads():
+def github_downloads(repo):
     headers = {"Accept": "application/vnd.github+json"}
     if os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
     total, page = 0, 1
     while True:
-        releases = get_json(f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}", headers)
+        releases = get_json(f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}", headers)
         total += sum(a["download_count"] for r in releases for a in r["assets"] if a["name"].endswith(".exe"))
         if len(releases) < 100:
             return total
@@ -87,6 +94,7 @@ def device_code_sign_in():
 
 
 def store_token():
+    """Sign in once per run (this renews the refresh token once), and share the access token between the apps."""
     if os.environ.get("STORE_SIGN_IN") == "true":
         token = device_code_sign_in()
     elif os.environ.get("STORE_REFRESH_TOKEN"):
@@ -105,13 +113,12 @@ def store_token():
     return token["access_token"]
 
 
-def store_installs():
-    """Store installs since launch, total and by market (ISO 3166 country code), or (None, None)."""
-    token = store_token()
+def store_installs(store_id, token):
+    """Store installs since launch, total and by market (ISO 3166 country code), or (None, None) without a sign-in."""
     if not token:
         return None, None
     url = "https://manage.devcenter.microsoft.com/v1.0/my/analytics/installs?" + urllib.parse.urlencode({
-        "applicationId": STORE_ID,
+        "applicationId": store_id,
         "startDate": SINCE,
         "endDate": datetime.now(timezone.utc).strftime("%m/%d/%Y"),
         "aggregationLevel": "month",
@@ -141,11 +148,12 @@ def rounded(n):
     return f"{n // 1000}k+"
 
 
-def main() -> int:
-    github = github_downloads()
-    store, markets = store_installs()
+def count(app, token):
+    """One app's numbers, in the shape the sites and the README badge read."""
+    github = github_downloads(app["repo"])
+    store, markets = store_installs(app["store_id"], token)
     total = github + (store or 0)
-    json.dump({
+    return {
         "total": total,
         "total_label": rounded(total),
         "github": github,
@@ -154,8 +162,26 @@ def main() -> int:
         "countries": None if markets is None else sum(1 for m in markets if m != "Unknown"),
         "store_by_country": markets,
         "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }, sys.stdout, indent=2)
+    }
+
+
+def main() -> int:
+    token = store_token()
+    # Watt's Left first and unprotected, exactly as before: if it can't be counted the run fails and says why.
+    json.dump(count(WATTS_LEFT, token), sys.stdout, indent=2)
     print()
+    out = os.environ.get("NEPTUNE_OUT")
+    if out:
+        try:
+            neptune = count(NEPTUNE, token)
+        except Exception as e:  # anything at all: Neptune's trouble must not cost Watt's Left its numbers
+            print(f"::warning title=Neptune's count was not published::{type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            if os.path.exists(out):
+                os.remove(out)
+        else:
+            with open(out, "w") as f:
+                json.dump(neptune, f, indent=2)
+                f.write("\n")
     return 0
 
 

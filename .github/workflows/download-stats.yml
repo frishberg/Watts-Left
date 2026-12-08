@@ -32,6 +32,9 @@ jobs:
           STORE_REFRESH_TOKEN: ${{ secrets.STORE_REFRESH_TOKEN }}
           STORE_SIGN_IN: ${{ inputs.sign_in }}
           NEW_REFRESH_TOKEN: ${{ runner.temp }}/store_refresh_token
+          # Neptune (github.com/frishberg/Neptune) is counted in this same run, with this repo's Store sign-in;
+          # neptune.json is only written when its count is complete (see download_stats.py).
+          NEPTUNE_OUT: out/neptune.json
       # One-commit branch, replaced each run, so main never gets daily bot commits.
       - name: Publish to the stats branch
         working-directory: out
@@ -39,7 +42,7 @@ jobs:
           git init -q -b stats
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add downloads.json
+          git add -A
           git commit -q -m "Update download counts"
           git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" stats
       # Each sign-in hands out a new refresh token; keep it so the sign-in never lapses.
