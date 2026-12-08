@@ -49,9 +49,22 @@ LOGIN = f"https://login.microsoftonline.com/{TENANT}/oauth2"
 
 
 def get_json(url, headers=None, data=None):
-    req = urllib.request.Request(url, data=data, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.load(r)
+    """GET (or POST) and parse JSON. A 429 or 503 is retried after the wait the server asks for (Retry-After), or
+    15, 30, 60 seconds when it doesn't say; anything else, or the fourth refusal, is raised."""
+    for attempt in range(4):
+        req = urllib.request.Request(url, data=data, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 503) or attempt == 3:
+                raise
+            try:
+                wait = min(int(e.headers.get("Retry-After")), 120)
+            except (AttributeError, TypeError, ValueError):   # no header, or a date instead of seconds
+                wait = 15 * 2 ** attempt
+            print(f"HTTP {e.code} from {url.split('?')[0]}; waiting {wait}s (try {attempt + 1} of 4)", file=sys.stderr, flush=True)
+            time.sleep(wait)
 
 
 def post_form(url, form):
@@ -172,10 +185,12 @@ def main() -> int:
     print()
     out = os.environ.get("NEPTUNE_OUT")
     if out:
+        time.sleep(5)  # a breath between the two apps' Store calls
         try:
             neptune = count(NEPTUNE, token)
         except Exception as e:  # anything at all: Neptune's trouble must not cost Watt's Left its numbers
-            print(f"::warning title=Neptune's count was not published::{type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            what = f"HTTP {e.code} from {e.url.split('?')[0]}" if isinstance(e, urllib.error.HTTPError) else f"{type(e).__name__}: {e}"
+            print(f"::warning title=Neptune's count was not published::{what}", file=sys.stderr, flush=True)
             if os.path.exists(out):
                 os.remove(out)
         else:
