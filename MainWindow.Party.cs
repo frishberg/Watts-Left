@@ -76,7 +76,7 @@ public sealed partial class MainWindow
     private async void CloseSettings()
     {
         if (!_settingsOpen) return;
-        if (GoingHome) { ShakeNo(); return; }
+        if (GoingHome) SettleDancer();   // closing wins: whatever he was doing stops, and he is gone
         _settingsOpen = false;
         Scrim.Visibility = Visibility.Collapsed;
         var panel = ElementCompositionPreview.GetElementVisual(SettingsPanel);
@@ -214,13 +214,13 @@ public sealed partial class MainWindow
     // ------------------------------------------------------------ places (window coordinates)
 
     private Point InRoot(FrameworkElement e) => e.TransformToVisual(Root).TransformPoint(new Point(0, 0));
-    private float FloorY() => (float)(InRoot(BarTrack).Y - BodyH + 1);                  // feet on the bar
-    private float FloorLeft() => (float)InRoot(BarTrack).X;
+    private float FloorY() => (float)(InRoot(Bar).Y - BodyH + 1);                  // feet on the bar
+    private float FloorLeft() => (float)InRoot(Bar).X;
     /// <summary>The dance floor is the charged part of the bar only: it ends where the fill ends.</summary>
     private float FloorRight()
     {
-        double fill = BarTrack.ActualWidth * (_reading?.Percent ?? 0) / 100;
-        return (float)Math.Max(FloorLeft(), InRoot(BarTrack).X + fill - BodyW);
+        double fill = Bar.ActualWidth * (_reading?.Percent ?? 0) / 100;
+        return (float)Math.Max(FloorLeft(), InRoot(Bar).X + fill - BodyW);
     }
     private float GroundY() => (float)(Root.ActualHeight - BodyH);                       // feet on the very bottom edge of the window
     private float ExitDoorX() => (float)(InRoot(PartyToggle).X + PartyToggle.ActualWidth - 2);   // the right edge: the way out
@@ -862,7 +862,7 @@ public sealed partial class MainWindow
         _extraPassthrough.AddRange(strips);
         UpdateRegions();
     }
-    private RectInt32 FloorStrip() => RectOf(FloorLeft(), FloorY() - 30, BarTrack.ActualWidth, BodyH + 32);
+    private RectInt32 FloorStrip() => RectOf(FloorLeft(), FloorY() - 30, Bar.ActualWidth, BodyH + 32);
     private RectInt32 GroundStrip(float ground) => RectOf(0, ground - 30, Root.ActualWidth, BodyH + 30);
     private RectInt32 LadderStrip(float fromY, float toY) => RectOf(_x - 12, Math.Min(fromY, toY) - 4, BodyW + 24, Math.Abs(fromY - toY) + BodyH + 8);
 

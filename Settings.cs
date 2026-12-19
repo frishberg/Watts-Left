@@ -26,7 +26,11 @@ public static class Settings
     /// <summary>Folder for our files: LocalState when packaged, %LocalAppData%\WattsLeft otherwise.</summary>
     public static readonly string DataFolder = IsPackaged
         ? ApplicationData.Current.LocalFolder.Path
+#if PARTY_STRESS
+        : Directory.CreateDirectory(Environment.GetEnvironmentVariable("WATTSLEFT_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WattsLeft")).FullName;   // the test build can keep its own data
+#else
         : Directory.CreateDirectory(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WattsLeft")).FullName;
+#endif
 
     public static (int X, int Y)? WindowPosition
     {

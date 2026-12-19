@@ -62,7 +62,7 @@ public sealed partial class MainWindow : Window
         SetHeightPx(Px(DesignHeight));
         RoundCorners();
         AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
-        Root.SizeChanged += (_, _) => { UpdateRegions(); GroundCheck(); };
+        Root.SizeChanged += (_, _) => { if (_resizing) return; UpdateRegions(); GroundCheck(); };   // mid-change, the change itself tidies up at the end
         Root.Loaded += (_, _) => UpdateRegions();
         AppWindow.Changed += (_, e) =>
         {
@@ -72,7 +72,11 @@ public sealed partial class MainWindow : Window
         };
 
         AppWindow.Closing += (_, e) => { e.Cancel = true; HideFlyout(); };
-        Root.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Escape) { if (_settingsOpen) CloseSettings(); else HideFlyout(); } };
+        Root.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.F11) { ToggleExpanded(); e.Handled = true; }
+            else if (e.Key == Windows.System.VirtualKey.Escape) { if (_settingsOpen) CloseSettings(); else if (_expanded) ToggleExpanded(); else HideFlyout(); }
+        };
 
         _tray = new TrayIcon([("Show", false), ("Start with Windows", true), ("-", false), ("Quit", false)]);
         _tray.LeftClick += ToggleFlyout;
@@ -87,7 +91,7 @@ public sealed partial class MainWindow : Window
 #if PARTY_STRESS
         Root.Loaded += (_, _) => _ = PartyStressAsync();
 #endif
-        CaptionButton(MinimizeButton, MinimizeDisc, () => ((OverlappedPresenter)AppWindow.Presenter).Minimize());
+        CaptionButton(MinimizeButton, MinimizeDisc, () => { if (_expanded) ShowWindow(Hwnd, 6); else ((OverlappedPresenter)AppWindow.Presenter).Minimize(); });
         CaptionButton(CloseButton, CloseDisc, HideFlyout);
 
         LoadHistory();
@@ -105,6 +109,13 @@ public sealed partial class MainWindow : Window
         // window is against the right of the screen, the column moves to the left edge instead.
         _cards.Locate = anchor =>
         {
+            if (_expanded)
+            {
+                var p = anchor.TransformToVisual(Root).TransformPoint(new Windows.Foundation.Point(0, 0));
+                bool below = p.Y + anchor.ActualHeight / 2 < Root.ActualHeight * 0.5;
+                return (new Windows.Foundation.Point(anchor.ActualWidth / 2, below ? anchor.ActualHeight + 8 : -8),
+                        below ? Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom : Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top);
+            }
             const double gap = 12;
             var at = anchor.TransformToVisual(Root).TransformPoint(new Windows.Foundation.Point(0, 0));
             double scale = GetDpiForWindow(Hwnd) / 96.0;
@@ -123,6 +134,7 @@ public sealed partial class MainWindow : Window
         _cards.Attach(HealthRow, CardHealth);
 
         AnimateBarChanges();
+        InitWide();
 
         _timer = DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(PollMs);
@@ -177,11 +189,11 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Without a system title bar Windows forgets to round a fixed-size window; ask the compositor directly.</summary>
-    private void RoundCorners()
+    private void RoundCorners(bool round = true)
     {
-        const int DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2;
-        int round = DWMWCP_ROUND;
-        DwmSetWindowAttribute(Hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+        const int DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DONOTROUND = 1, DWMWCP_ROUND = 2;
+        int preference = round ? DWMWCP_ROUND : DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(Hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
     }
 
     private nint Hwnd => WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -208,7 +220,8 @@ public sealed partial class MainWindow : Window
         _timer.Interval = TimeSpan.FromMilliseconds(PollMs);
         EfficiencyMode(false);
         ResumeParty();
-        if (Settings.WindowPosition is { } saved && OnSomeScreen(saved.X, saved.Y))
+        if (_expanded || _resizing) { }   // the big view fills the screen where it is; it is not moved
+        else if (Settings.WindowPosition is { } saved && OnSomeScreen(saved.X, saved.Y))
             AppWindow.Move(new PointInt32(saved.X, saved.Y));
         else
             AppWindow.Move(DefaultPosition());   // first run, or the monitor it was on is gone
@@ -224,7 +237,7 @@ public sealed partial class MainWindow : Window
         if (!AppWindow.IsVisible)
             return;
         _cards.Hide();
-        Settings.WindowPosition = (AppWindow.Position.X, AppWindow.Position.Y);
+        if (!_expanded && !_resizing) Settings.WindowPosition = (AppWindow.Position.X, AppWindow.Position.Y);
         AppWindow.Hide();
         // Out of sight: read once a second (the tray only needs the percent), stop the dancing, and ask
         // Windows to run us on its efficiency cores. A battery app must not cost battery.
@@ -281,7 +294,7 @@ public sealed partial class MainWindow : Window
     private void Quit()
     {
         _timer.Stop();
-        if (AppWindow.IsVisible)
+        if (AppWindow.IsVisible && !_expanded && !_resizing)
             Settings.WindowPosition = (AppWindow.Position.X, AppWindow.Position.Y);
         _tray.Dispose();
         Application.Current.Exit();
@@ -323,6 +336,9 @@ public sealed partial class MainWindow : Window
     {
         Settings.ShowGraphs = on;
         SlideKnob(GraphsKnobSlide, GraphsPill, on, animate);
+        StatsRow.Opacity = on ? 1 : 0.4;   // stats are the lines under the graphs: with no graphs there is nothing for them to sit under
+        if (_expanded && !_resizing) { _ = WideGraphsAsync(on); return; }   // the big view has its own, animated
+        if (_expanded || _resizing) return;   // mid-change: the small view is brought up to date when it returns
         var panel = ElementCompositionPreview.GetElementVisual(Graphs);
         ElementCompositionPreview.SetIsTranslationEnabled(Graphs, true);
         int closed = Px(HeightDip), open = Px(HeightDip + GraphsHeightDip + (Settings.ShowStats ? 4 * StatsLineDip : 0));
@@ -446,7 +462,7 @@ public sealed partial class MainWindow : Window
         {
             // a full disk or a locked file is not worth a crash; the in-memory history still works
         }
-        if (Settings.ShowGraphs && AppWindow.IsVisible)
+        if ((Settings.ShowGraphs || _expanded) && AppWindow.IsVisible)
             DrawGraphs();
     }
 
@@ -478,24 +494,32 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>Draws the charts of whichever views are showing: the small one when graphs are on, the big one when expanded.</summary>
     private void DrawGraphs()
     {
-        double w = ChargeChart.ActualWidth > 0 ? ChargeChart.ActualWidth : 284, h = 52;
+        if (Settings.ShowGraphs) DrawCharts(_compactKits, Settings.ShowStats);
+        if (_expanded) DrawWide();
+    }
+
+    private void DrawCharts(ChartKit[] k, bool showStats)
+    {
+        var (charge, inK, outK, voltK) = (k[0], k[1], k[2], k[3]);
+        double w = charge.Chart.ActualWidth > 0 ? charge.Chart.ActualWidth : 284, h = charge.Chart.ActualHeight > 0 ? charge.Chart.ActualHeight : 52;
         var now = DateTime.UtcNow;
         // Every chart always fills its width, from its own first sample to now: the scale stretches as the first
         // data comes in and compresses until there is 30 minutes of it, then it's a fixed 30 minute window.
         double Span(DateTime first) => Math.Clamp((now - first).TotalSeconds, 10, HistorySpan.TotalSeconds);
         double spanSeconds = _history.Count == 0 ? 10 : Span(_history[0].At);
         double X(DateTime at) => w - (now - at).TotalSeconds / spanSeconds * w;
-        if (ChargeHair.Opacity == 0) ChargeSpan.Text = "0 to 100%";
+        if (charge.Hair.Opacity == 0) charge.Scale.Text = "0 to 100%";
 
         // charge: 0..100, area under the line
-        var charge = new Microsoft.UI.Xaml.Media.PointCollection();
+        var chargePts = new Microsoft.UI.Xaml.Media.PointCollection();
         var area = new Microsoft.UI.Xaml.Media.PointCollection();
         foreach (var s in _history)
         {
             var p = new Windows.Foundation.Point(X(s.At), h - 3 - s.Percent / 100 * (h - 6));
-            charge.Add(p);
+            chargePts.Add(p);
             area.Add(p);
         }
         if (_history.Count > 0)
@@ -503,32 +527,32 @@ public sealed partial class MainWindow : Window
             area.Add(new Windows.Foundation.Point(w, h));
             area.Add(new Windows.Foundation.Point(X(_history[0].At), h));
         }
-        ChargeLine.Points = charge;
-        ChargeArea.Points = area;
+        charge.Line.Points = chargePts;
+        charge.Area!.Points = area;
 
         // in and out, each on its own scale that grows to fit
-        DrawWatts(_history.Select(s => (s.At, Math.Max(0, s.Draw + s.Watts))).ToList(), InLine, InArea, InScale);
-        DrawWatts(_history.Select(s => (s.At, Math.Max(0, s.Draw))).ToList(), OutLine, OutArea, OutScale);
+        DrawWatts(_history.Select(s => (s.At, Math.Max(0, s.Draw + s.Watts))).ToList(), inK);
+        DrawWatts(_history.Select(s => (s.At, Math.Max(0, s.Draw))).ToList(), outK);
 
-        void DrawWatts(List<(DateTime At, double W)> series, Microsoft.UI.Xaml.Shapes.Polyline line, Microsoft.UI.Xaml.Shapes.Polygon fill, TextBlock scale)
+        void DrawWatts(List<(DateTime At, double W)> series, ChartKit kit)
         {
             double top = Math.Ceiling(Math.Max(5, series.Count == 0 ? 0 : series.Max(s => s.W)) / 10) * 10;
             var pts = new Microsoft.UI.Xaml.Media.PointCollection();
-            var area = new Microsoft.UI.Xaml.Media.PointCollection();
+            var fill = new Microsoft.UI.Xaml.Media.PointCollection();
             foreach (var s in series)
             {
                 var p = new Windows.Foundation.Point(X(s.At), h - 3 - s.W / top * (h - 6));
                 pts.Add(p);
-                area.Add(p);
+                fill.Add(p);
             }
             if (series.Count > 0)
             {
-                area.Add(new Windows.Foundation.Point(w, h));
-                area.Add(new Windows.Foundation.Point(X(series[0].At), h));
+                fill.Add(new Windows.Foundation.Point(w, h));
+                fill.Add(new Windows.Foundation.Point(X(series[0].At), h));
             }
-            line.Points = pts;
-            fill.Points = area;
-            if (scale.Text.Length == 0 || !scale.Text.Contains(" · ")) scale.Text = $"0 to {top:0} W";
+            kit.Line.Points = pts;
+            kit.Area!.Points = fill;
+            if (kit.Scale.Text.Length == 0 || !kit.Scale.Text.Contains(" · ")) kit.Scale.Text = $"0 to {top:0} W";
         }
 
         // voltage: a line on a scale that hugs the data, in half-volt steps
@@ -541,16 +565,16 @@ public sealed partial class MainWindow : Window
             if (hi - lo < 0.5) hi = lo + 0.5;
             foreach (var s in withVolts)
                 volts.Add(new Windows.Foundation.Point(w - (now - s.At).TotalSeconds / voltSpan * w, h - 3 - (s.Volts - lo) / (hi - lo) * (h - 6)));
-            if (VoltsHair.Opacity == 0) VoltsScale.Text = $"{lo:0.0} to {hi:0.0} V";
+            if (voltK.Hair.Opacity == 0) voltK.Scale.Text = $"{lo:0.0} to {hi:0.0} V";
         }
-        VoltsLine.Points = volts;
+        voltK.Line.Points = volts;
 
-        if (Settings.ShowStats)
+        if (showStats)
         {
-            ChargeStats.Text = StatsLine(_history.Select(s => s.Percent), "%", "0");
-            InStats.Text = StatsLine(_history.Where(s => s.Draw + s.Watts > 0).Select(s => s.Draw + s.Watts), "W", "0.0");
-            OutStats.Text = StatsLine(_history.Where(s => s.Draw > 0).Select(s => s.Draw), "W", "0.0");
-            VoltsStats.Text = StatsLine(withVolts.Select(s => s.Volts), "V", "0.00");
+            charge.Stats.Text = StatsLine(_history.Select(s => s.Percent), "%", "0");
+            inK.Stats.Text = StatsLine(_history.Where(s => s.Draw + s.Watts > 0).Select(s => s.Draw + s.Watts), "W", "0.0");
+            outK.Stats.Text = StatsLine(_history.Where(s => s.Draw > 0).Select(s => s.Draw), "W", "0.0");
+            voltK.Stats.Text = StatsLine(withVolts.Select(s => s.Volts), "V", "0.00");
         }
     }
 
@@ -563,6 +587,8 @@ public sealed partial class MainWindow : Window
     {
         Settings.ShowStats = on;
         SlideKnob(StatsKnobSlide, StatsPill, on, apply);
+        if (_expanded && !_resizing) { _ = WideStatsAsync(on); return; }
+        if (_expanded || _resizing) return;
         var lines = new[] { ChargeStats, InStats, OutStats, VoltsStats };
         bool graphsShowing = Graphs.Visibility == Visibility.Visible;
         if (!apply || !graphsShowing)
@@ -875,6 +901,8 @@ public sealed partial class MainWindow : Window
         VoltageText.Text = r.Volts is { } v ? $"{v:0.00} V" : "—";
         HealthText.Text = (r.Health is { } health ? $"{health * 100:0}%" : "—") + (r.Cycles is { } c ? $" · {c} cycles" : "");
 
+        _lastState = state; _lastCharging = charging;
+        if (_expanded) MirrorWide();
         _tray.Set($"{r.Percent:0}", Display.Tip(r, state));
         TaskbarProgress.Show(Hwnd, (int)Math.Round(r.Percent));
         KeepOnChargedBar();
@@ -1075,11 +1103,12 @@ public sealed partial class MainWindow : Window
     private void UpdateRegions()
     {
         if (Root.ActualWidth == 0) return;
-        NonClient.SetRegionRects(Microsoft.UI.Input.NonClientRegionKind.Caption, [RectOf(AppTitleBar)]);
+        // the big view fills the screen: nothing to drag, so no drag strip (and the double-click-to-maximize that comes with it)
+        NonClient.SetRegionRects(Microsoft.UI.Input.NonClientRegionKind.Caption, (_expanded || _resizing) ? [] : [RectOf(AppTitleBar)]);
 
         var holes = new List<RectInt32>();
         void Hole(FrameworkElement e) { if (e.Visibility == Visibility.Visible && e.ActualWidth > 0) holes.Add(RectOf(e)); }
-        foreach (var e in new FrameworkElement[] { SettingsButton, MinimizeButton, CloseButton })
+        foreach (var e in new FrameworkElement[] { SettingsButton, ExpandButton, MinimizeButton, CloseButton })
             Hole(e);
         if (_settingsOpen) Hole(SettingsPanel);   // its top overlaps the title bar strip
         holes.AddRange(_extraPassthrough);        // the little guy's strips, in case one crosses the title bar

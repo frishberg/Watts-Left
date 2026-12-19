@@ -34,6 +34,12 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <EnableWinAppRunSupport>false</EnableWinAppRunSupport>
     <SelfContained>true</SelfContained>
+  </PropertyGroup>
+
+  <!-- The logo, built into the exe, for every build. The tray icon and the window icon are loaded from it. It used to
+       sit in the plain-exe group above, so the Store package had no icon in its exe and the tray fell back to drawing
+       the percent as a number. -->
+  <PropertyGroup>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
   </PropertyGroup>
 

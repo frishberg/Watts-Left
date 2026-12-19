@@ -63,8 +63,8 @@ public sealed unsafe partial class TrayIcon : IDisposable
         // The app's own logo, the blue tile, at the tray's small-icon size for this DPI. The percent lives in the tooltip and the window.
         int size = GetSystemMetrics(SM_CXSMICON);
         nint fresh = LoadImageW(GetModuleHandleW(null), 32512, 1 /* IMAGE_ICON */, size, size, 0);
-        if (fresh == 0)
-            fresh = RenderTextIcon(_text, _color);   // no icon resource (a bare debug build): fall back to the number
+        if (fresh == 0)   // no icon built into the exe (it should always be there): the logo's ring at the charge level, never a bare number
+            fresh = RenderRing(size, int.TryParse(_text, out var percent) ? Math.Clamp(percent, 0, 100) / 100.0 : 0, _color);
         var data = new NOTIFYICONDATAW
         {
             cbSize = (uint)sizeof(NOTIFYICONDATAW),

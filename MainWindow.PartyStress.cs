@@ -3,6 +3,7 @@ using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Windowing;
 
 namespace BatteryChecker;
 
@@ -22,6 +23,95 @@ public sealed partial class MainWindow
     {
         if (Environment.GetEnvironmentVariable("WATTSLEFT_DEMO") is { } demo)
         {
+            if (demo is "expand" or "expandcycle" or "expandtoggles" or "expandhold")
+            {
+                // for filming the screen-filling view: optionally with him dancing, then expand (and, for the cycle, back and again)
+                await Task.Delay(1800);
+                if (Environment.GetEnvironmentVariable("WATTSLEFT_PARTY") == "1") { SetParty(true); await Task.Delay(5000); }
+                ToggleExpanded();
+                await Task.Delay(demo == "expandhold" ? 150000 : demo == "expand" ? 9000 : 4500);
+                if (demo == "expandtoggles")
+                {
+                    // the big view's settings, each way and back: charts, stats, charts again
+                    await Task.Delay(1200);
+                    SetGraphs(false, true); await Task.Delay(2600);
+                    SetGraphs(true, true); await Task.Delay(2600);
+                    SetStats(false); await Task.Delay(1800);
+                    SetStats(true); await Task.Delay(1800);
+                    SetGraphs(false, true); await Task.Delay(1200); SetGraphs(true, true); await Task.Delay(500); SetGraphs(false, true); await Task.Delay(3200);   // quick flips: it has to keep up
+                    ToggleExpanded(); await Task.Delay(3500);                  // back to the small view with the charts off
+                    ToggleExpanded(); await Task.Delay(3500);                  // and up again: still off
+                }
+                if (demo == "expandcycle")
+                {
+                    ToggleExpanded(); await Task.Delay(4000);
+                    ToggleExpanded(); await Task.Delay(4500);
+                    ToggleExpanded(); await Task.Delay(4000);
+                }
+                Environment.Exit(0);
+            }
+            if (demo == "fuzz")
+            {
+                // does what a person does, at random: party on and off, big and small, settings open and shut, graphs and stats
+                var rng2 = new Random(int.TryParse(Environment.GetEnvironmentVariable("WATTSLEFT_STRESS_SEED"), out var sd) ? sd : 7);
+                int bugs = 0;
+                string Where2() => $"expanded={_expanded} resizing={_resizing} wideBusy={_wideBusy} busy={Busy} held={_held} exiting={_exiting} settingsOpen={_settingsOpen} pending={_pendingParty} party={Settings.PartyMode} out={Out} dancing={_dancing} seq={(_sequence is null ? "none" : _sequence.IsCancellationRequested ? "cancelled" : "live")} graphs={Settings.ShowGraphs} stats={Settings.ShowStats}";
+                async Task Expect(string what, Func<bool> ok, int ms)
+                {
+                    var t0 = DateTime.UtcNow;
+                    while ((DateTime.UtcNow - t0).TotalMilliseconds < ms && !ok()) await Task.Delay(50);
+                    if (!ok()) { bugs++; Log($"FUZZ BUG: {what} | {Where2()}"); }
+                }
+                async Task Inv()
+                {
+                    for (int i = 0; i < 300 && (_resizing || _wideBusy || Busy || _exiting || _pendingParty is not null || !AppWindow.IsVisible); i++) await Task.Delay(100);
+                    var scr = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).OuterBounds;
+                    var sz = AppWindow.Size; string bad = "";
+                    if (_expanded)
+                    {
+                        if (sz.Width < scr.Width - 40 || sz.Height < scr.Height - 120) bad += $" expanded but window is {sz.Width}x{sz.Height};";
+                        if (_overlapped?.State != OverlappedPresenterState.Maximized) bad += " expanded but not maximized;";
+                        if (WidePage.Visibility != Visibility.Visible || CompactPage.Visibility == Visibility.Visible) bad += " expanded but wrong page showing;";
+                    }
+                    else
+                    {
+                        if (sz.Width > 1200) bad += $" small view but window is {sz.Width}x{sz.Height};";
+                        if (_overlapped?.State == OverlappedPresenterState.Maximized) bad += " small view but maximized;";
+                        if (WidePage.Visibility == Visibility.Visible || CompactPage.Visibility != Visibility.Visible) bad += " small view but wrong page showing;";
+                    }
+                    if (!double.IsNaN(Root.Width) || !double.IsNaN(Root.Height)) bad += " content left pinned;";
+                    if (Settings.PartyMode != Out) bad += $" party={Settings.PartyMode} but dancer out={Out};";
+                    if (ElementCompositionPreview.GetElementVisual(_expanded ? WidePage : CompactPage).Opacity < 0.99f) bad += " visible page not fully opaque;";
+                    if (bad.Length > 0) { bugs++; Log($"FUZZ BUG: invariant:{bad} | {Where2()}"); }
+                }
+                async Task Idle() { for (int i = 0; i < 100 && (_resizing || _wideBusy); i++) await Task.Delay(50); }
+                await Task.Delay(1500);
+                int rounds = int.TryParse(Environment.GetEnvironmentVariable("WATTSLEFT_FUZZ_ROUNDS"), out var fr) ? fr : 80;
+                for (int i = 0; i < rounds; i++)
+                {
+                    int act = rng2.Next(10);
+                    Log($"FUZZ {i}: action {act} | {Where2()}");
+                    switch (act)
+                    {
+                        case 0: case 1: SetParty(!Settings.PartyMode); break;
+                        case 2: case 3: { await Idle(); bool want = !_expanded; ToggleExpanded(); await Expect($"toggle to expanded={want} was ignored", () => _expanded == want && !_resizing, 8000); } break;
+                        case 4: if (!_settingsOpen) OpenSettings(); break;
+                        case 5: if (_settingsOpen) { CloseSettings(); await Expect("settings would not close", () => !_settingsOpen, 20000); } break;
+                        case 6: SetGraphs(!Settings.ShowGraphs, true); break;
+                        case 7: SetStats(!Settings.ShowStats); break;
+                        case 8: if (AppWindow.IsVisible && !_resizing && !_wideBusy) { HideFlyout(); await Task.Delay(rng2.Next(300, 1500)); ShowFlyout(); await Task.Delay(600); } break;
+                        case 9: if (!_resizing && !_wideBusy && AppWindow.IsVisible) { ShowWindow(Hwnd, 6); await Task.Delay(700); ShowWindow(Hwnd, 9); await Task.Delay(700); } break;
+                    }
+                    await Task.Delay(rng2.Next(80, 2200));
+                    if (i % 4 == 3) await Inv();
+                }
+                await Task.Delay(4000);
+                if (_settingsOpen) { CloseSettings(); await Expect("final: settings would not close", () => !_settingsOpen, 20000); }
+                if (_expanded) { await Idle(); ToggleExpanded(); await Expect("final: would not leave the big view", () => !_expanded && !_resizing, 8000); }
+                await Inv();
+                Log($"FUZZ done: {bugs} bug(s)");
+                Environment.Exit(0);
+            }
             if (demo == "leaklab") { await LeakLabAsync(); Environment.Exit(0); }
             if (demo == "leaklab2") { await LeakLab2Async(); Environment.Exit(0); }
             if (demo == "leaklab3") { await LeakLab3Async(); Environment.Exit(0); }
