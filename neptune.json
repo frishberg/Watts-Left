@@ -1,0 +1,14 @@
+{
+  "total": 577,
+  "total_label": "500+",
+  "github": 572,
+  "store": 5,
+  "countries": 4,
+  "store_by_country": {
+    "US": 2,
+    "CN": 1,
+    "GB": 1,
+    "GR": 1
+  },
+  "updated": "2026-12-26T14:26:48Z"
+}
